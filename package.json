@@ -56,7 +56,7 @@
     "tempy": "3.2.0"
   },
   "engines": {
-    "node": "^22.14.0 || >= 24.10.0"
+    "node": ">=26.13"
   },
   "files": [
     "lib",
@@ -102,7 +102,7 @@
     ]
   },
   "peerDependencies": {
-    "semantic-release": ">=24.1.0"
+    "@semantic-release/core": ">=1.0.0"
   },
   "publishConfig": {
     "access": "public",
