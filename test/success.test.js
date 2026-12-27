@@ -1478,6 +1478,772 @@ test("Do not add comment and labels to associated PRs of other repositories", as
   t.true(fetch.done());
 });
 
+test("Add comment and labels to all the PRs merged as a stack", async (t) => {
+  const owner = "test_user";
+  const repo = "test_repo";
+  const env = { GITHUB_TOKEN: "github_token" };
+  const failTitle = "The automated release is failing 🚨";
+  const pluginConfig = { failTitle };
+  // GitHub associates all the commits of a merged stack with its bottom PR only
+  const bottomPR = { number: 1, __typename: "PullRequest", state: "closed" };
+  const options = {
+    branch: "master",
+    repositoryUrl: `https://github.com/${owner}/${repo}.git`,
+  };
+  const commits = [
+    { hash: "123", message: "Commit of PR 1" },
+    { hash: "456", message: "Commit of PR 2" },
+    { hash: "789", message: "Commit of PR 3" },
+    { hash: "abc", message: "Merge commit of the stack" },
+  ];
+  const nextRelease = { version: "1.0.0" };
+  const releases = [
+    { name: "GitHub release", url: "https://github.com/release" },
+  ];
+  const associatedPullRequests = {
+    pageInfo: { endCursor: "NI", hasNextPage: false },
+    nodes: [bottomPR],
+  };
+
+  const fetch = fetchMock
+    .sandbox()
+    .getOnce(`https://api.github.local/repos/${owner}/${repo}`, {
+      full_name: `${owner}/${repo}`,
+    })
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getAssociatedPRs("),
+      {
+        data: {
+          stackType: { name: "PullRequestStack" },
+          repository: {
+            commit123: { oid: "123", associatedPullRequests },
+            commit456: { oid: "456", associatedPullRequests },
+            commit789: { oid: "789", associatedPullRequests },
+            commitabc: { oid: "abc", associatedPullRequests },
+          },
+        },
+      },
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/1/commits`,
+      [{ sha: commits[0].hash }],
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getStackedPRs(") &&
+        JSON.parse(body).query.includes("pr1: pullRequest(number: 1)"),
+      {
+        data: {
+          repository: {
+            pr1: {
+              stack: {
+                entries: {
+                  nodes: [
+                    { pullRequest: { number: 1, mergeCommit: { oid: "abc" } } },
+                    { pullRequest: { number: 2, mergeCommit: { oid: "abc" } } },
+                    { pullRequest: { number: 3, mergeCommit: { oid: "abc" } } },
+                  ],
+                },
+              },
+            },
+          },
+        },
+      },
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getRelatedIssues(") &&
+        JSON.parse(body).query.includes("issue2: issueOrPullRequest") &&
+        JSON.parse(body).query.includes("issue3: issueOrPullRequest") &&
+        // PR 1 is already known
+        !JSON.parse(body).query.includes("issue1: issueOrPullRequest"),
+      {
+        data: {
+          repository: {
+            issue2: { number: 2, __typename: "PullRequest", state: "MERGED" },
+            issue3: {
+              number: 3,
+              __typename: "PullRequest",
+              state: "MERGED",
+              body: "Fixes #4",
+            },
+          },
+        },
+      },
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getRelatedIssues(") &&
+        JSON.parse(body).query.includes("issue4: issueOrPullRequest"),
+      {
+        data: {
+          repository: {
+            issue4: { number: 4, __typename: "Issue", state: "CLOSED" },
+          },
+        },
+      },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/comments`,
+      { html_url: "https://github.com/successcomment-1" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/comments`,
+      { html_url: "https://github.com/successcomment-2" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/3/comments`,
+      { html_url: "https://github.com/successcomment-3" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/3/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/4/comments`,
+      { html_url: "https://github.com/successcomment-4" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/4/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      (url, { body }) => {
+        t.is(url, "https://api.github.local/graphql");
+        t.regex(JSON.parse(body).query, /query getSRIssues\(/);
+        return true;
+      },
+      {
+        data: {
+          repository: {
+            issues: { nodes: [] },
+          },
+        },
+      },
+    );
+
+  await success(
+    pluginConfig,
+    {
+      env,
+      options,
+      commits,
+      nextRelease,
+      releases,
+      logger: t.context.logger,
+    },
+    {
+      Octokit: TestOctokit.defaults((options) => ({
+        ...options,
+        request: { ...options.request, fetch },
+      })),
+    },
+  );
+
+  for (const number of [1, 2, 3]) {
+    t.true(
+      t.context.log.calledWith(
+        "Added comment to PR #%d: %s",
+        number,
+        `https://github.com/successcomment-${number}`,
+      ),
+    );
+    t.true(
+      t.context.log.calledWith(
+        "Added labels %O to PR #%d",
+        ["released"],
+        number,
+      ),
+    );
+  }
+  t.true(
+    t.context.log.calledWith(
+      "Added comment to issue #%d: %s",
+      4,
+      "https://github.com/successcomment-4",
+    ),
+  );
+  t.true(
+    t.context.log.calledWith("Added labels %O to issue #%d", ["released"], 4),
+  );
+  t.true(t.context.warn.notCalled);
+  t.true(fetch.done());
+});
+
+test("Do not add comment and labels to the PRs of a stack that were not merged by a release commit", async (t) => {
+  const owner = "test_user";
+  const repo = "test_repo";
+  const env = { GITHUB_TOKEN: "github_token" };
+  const failTitle = "The automated release is failing 🚨";
+  const pluginConfig = { failTitle };
+  const prs = [
+    { number: 2, __typename: "PullRequest", state: "closed" },
+    { number: 5, __typename: "PullRequest", state: "closed" },
+  ];
+  const options = {
+    branch: "master",
+    repositoryUrl: `https://github.com/${owner}/${repo}.git`,
+  };
+  const commits = [
+    { hash: "123", message: "Commit 1 message" },
+    { hash: "456", message: "Commit 2 message" },
+  ];
+  const nextRelease = { version: "1.0.0" };
+  const releases = [
+    { name: "GitHub release", url: "https://github.com/release" },
+  ];
+
+  const fetch = fetchMock
+    .sandbox()
+    .getOnce(`https://api.github.local/repos/${owner}/${repo}`, {
+      full_name: `${owner}/${repo}`,
+    })
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getAssociatedPRs("),
+      {
+        data: {
+          stackType: { name: "PullRequestStack" },
+          repository: {
+            commit123: {
+              oid: "123",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [prs[0]],
+              },
+            },
+            commit456: {
+              oid: "456",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [prs[1]],
+              },
+            },
+          },
+        },
+      },
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/2/commits`,
+      [{ sha: commits[0].hash }],
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/5/commits`,
+      [{ sha: commits[1].hash }],
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getStackedPRs("),
+      {
+        data: {
+          repository: {
+            pr2: {
+              stack: {
+                entries: {
+                  nodes: [
+                    // Merged in a previous release
+                    {
+                      pullRequest: {
+                        number: 1,
+                        mergeCommit: { oid: "previous_release_sha" },
+                      },
+                    },
+                    { pullRequest: { number: 2, mergeCommit: { oid: "123" } } },
+                    // Still open
+                    { pullRequest: { number: 3, mergeCommit: null } },
+                    // The schema allows an entry without a pull request
+                    { pullRequest: null },
+                    null,
+                  ],
+                },
+              },
+            },
+            // Not part of a stack
+            pr5: { stack: null },
+          },
+        },
+      },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/comments`,
+      { html_url: "https://github.com/successcomment-2" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/5/comments`,
+      { html_url: "https://github.com/successcomment-5" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/5/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      (url, { body }) => {
+        t.is(url, "https://api.github.local/graphql");
+        t.regex(JSON.parse(body).query, /query getSRIssues\(/);
+        return true;
+      },
+      {
+        data: {
+          repository: {
+            issues: { nodes: [] },
+          },
+        },
+      },
+    );
+
+  await success(
+    pluginConfig,
+    {
+      env,
+      options,
+      commits,
+      nextRelease,
+      releases,
+      logger: t.context.logger,
+    },
+    {
+      Octokit: TestOctokit.defaults((options) => ({
+        ...options,
+        request: { ...options.request, fetch },
+      })),
+    },
+  );
+
+  t.true(
+    t.context.log.calledWith(
+      "Added comment to PR #%d: %s",
+      2,
+      "https://github.com/successcomment-2",
+    ),
+  );
+  t.true(
+    t.context.log.calledWith(
+      "Added comment to PR #%d: %s",
+      5,
+      "https://github.com/successcomment-5",
+    ),
+  );
+  t.false(t.context.log.calledWith("Added comment to PR #%d: %s", 1));
+  t.false(t.context.log.calledWith("Added comment to PR #%d: %s", 3));
+  t.true(t.context.warn.notCalled);
+  t.true(fetch.done());
+});
+
+test("Load only once a PR of a stack found from several PRs of the stack", async (t) => {
+  const owner = "test_user";
+  const repo = "test_repo";
+  const env = { GITHUB_TOKEN: "github_token" };
+  const failTitle = "The automated release is failing 🚨";
+  const pluginConfig = { failTitle };
+  const prs = [
+    { number: 1, __typename: "PullRequest", state: "closed" },
+    { number: 2, __typename: "PullRequest", state: "closed" },
+  ];
+  const options = {
+    branch: "master",
+    repositoryUrl: `https://github.com/${owner}/${repo}.git`,
+  };
+  const commits = [
+    { hash: "123", message: "Commit of PR 1" },
+    { hash: "456", message: "Commit of PR 2" },
+    { hash: "789", message: "Commit of PR 3" },
+  ];
+  const nextRelease = { version: "1.0.0" };
+  const releases = [
+    { name: "GitHub release", url: "https://github.com/release" },
+  ];
+  const stack = {
+    entries: {
+      nodes: [
+        { pullRequest: { number: 1, mergeCommit: { oid: "123" } } },
+        { pullRequest: { number: 2, mergeCommit: { oid: "456" } } },
+        { pullRequest: { number: 3, mergeCommit: { oid: "789" } } },
+      ],
+    },
+  };
+
+  const fetch = fetchMock
+    .sandbox()
+    .getOnce(`https://api.github.local/repos/${owner}/${repo}`, {
+      full_name: `${owner}/${repo}`,
+    })
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getAssociatedPRs("),
+      {
+        data: {
+          stackType: { name: "PullRequestStack" },
+          repository: {
+            commit123: {
+              oid: "123",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [prs[0]],
+              },
+            },
+            commit456: {
+              oid: "456",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [prs[1]],
+              },
+            },
+            commit789: {
+              oid: "789",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [],
+              },
+            },
+          },
+        },
+      },
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/1/commits`,
+      [{ sha: commits[0].hash }],
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/2/commits`,
+      [{ sha: commits[1].hash }],
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getStackedPRs("),
+      { data: { repository: { pr1: { stack }, pr2: { stack } } } },
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getRelatedIssues(") &&
+        // Both PR 1 and PR 2 report PR 3, but it is requested once
+        JSON.parse(body).query.split("issue3: issueOrPullRequest").length === 2,
+      {
+        data: {
+          repository: {
+            issue3: { number: 3, __typename: "PullRequest", state: "MERGED" },
+          },
+        },
+      },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/comments`,
+      { html_url: "https://github.com/successcomment-1" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/comments`,
+      { html_url: "https://github.com/successcomment-2" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/2/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/3/comments`,
+      { html_url: "https://github.com/successcomment-3" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/3/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      (url, { body }) => {
+        t.is(url, "https://api.github.local/graphql");
+        t.regex(JSON.parse(body).query, /query getSRIssues\(/);
+        return true;
+      },
+      {
+        data: {
+          repository: {
+            issues: { nodes: [] },
+          },
+        },
+      },
+    );
+
+  await success(
+    pluginConfig,
+    {
+      env,
+      options,
+      commits,
+      nextRelease,
+      releases,
+      logger: t.context.logger,
+    },
+    {
+      Octokit: TestOctokit.defaults((options) => ({
+        ...options,
+        request: { ...options.request, fetch },
+      })),
+    },
+  );
+
+  for (const number of [1, 2, 3]) {
+    t.true(
+      t.context.log.calledWith(
+        "Added comment to PR #%d: %s",
+        number,
+        `https://github.com/successcomment-${number}`,
+      ),
+    );
+  }
+  t.true(t.context.warn.notCalled);
+  t.true(fetch.done());
+});
+
+test("Add comment and labels to the associated PRs if the stacked PRs cannot be retrieved", async (t) => {
+  const owner = "test_user";
+  const repo = "test_repo";
+  const env = { GITHUB_TOKEN: "github_token" };
+  const failTitle = "The automated release is failing 🚨";
+  const pluginConfig = { failTitle };
+  const options = {
+    branch: "master",
+    repositoryUrl: `https://github.com/${owner}/${repo}.git`,
+  };
+  const commits = [{ hash: "123", message: "Commit 1 message" }];
+  const nextRelease = { version: "1.0.0" };
+  const releases = [
+    { name: "GitHub release", url: "https://github.com/release" },
+  ];
+
+  const fetch = fetchMock
+    .sandbox()
+    .getOnce(`https://api.github.local/repos/${owner}/${repo}`, {
+      full_name: `${owner}/${repo}`,
+    })
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getAssociatedPRs("),
+      {
+        data: {
+          stackType: { name: "PullRequestStack" },
+          repository: {
+            commit123: {
+              oid: "123",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [
+                  { number: 1, __typename: "PullRequest", state: "closed" },
+                ],
+              },
+            },
+          },
+        },
+      },
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/1/commits`,
+      [{ sha: commits[0].hash }],
+    )
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getStackedPRs("),
+      {
+        data: null,
+        errors: [{ type: "FORBIDDEN", message: "Resource not accessible" }],
+      },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/comments`,
+      { html_url: "https://github.com/successcomment-1" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      (url, { body }) => {
+        t.is(url, "https://api.github.local/graphql");
+        t.regex(JSON.parse(body).query, /query getSRIssues\(/);
+        return true;
+      },
+      {
+        data: {
+          repository: {
+            issues: { nodes: [] },
+          },
+        },
+      },
+    );
+
+  await success(
+    pluginConfig,
+    {
+      env,
+      options,
+      commits,
+      nextRelease,
+      releases,
+      logger: t.context.logger,
+    },
+    {
+      Octokit: TestOctokit.defaults((options) => ({
+        ...options,
+        request: { ...options.request, fetch },
+      })),
+    },
+  );
+
+  t.true(
+    t.context.warn.calledWith(
+      "Failed to get the pull requests merged as a stack: %s",
+      sinon.match("Resource not accessible"),
+    ),
+  );
+  t.true(
+    t.context.log.calledWith(
+      "Added comment to PR #%d: %s",
+      1,
+      "https://github.com/successcomment-1",
+    ),
+  );
+  t.true(
+    t.context.log.calledWith("Added labels %O to PR #%d", ["released"], 1),
+  );
+  t.true(fetch.done());
+});
+
+test("Do not look for stacked PRs if the GitHub API does not support them", async (t) => {
+  const owner = "test_user";
+  const repo = "test_repo";
+  const env = { GITHUB_TOKEN: "github_token" };
+  const failTitle = "The automated release is failing 🚨";
+  const pluginConfig = { failTitle };
+  const options = {
+    branch: "master",
+    repositoryUrl: `https://github.com/${owner}/${repo}.git`,
+  };
+  const commits = [{ hash: "123", message: "Commit 1 message" }];
+  const nextRelease = { version: "1.0.0" };
+  const releases = [
+    { name: "GitHub release", url: "https://github.com/release" },
+  ];
+
+  // No response is defined for the `getStackedPRs` query: it would be rejected
+  // by a GitHub Enterprise Server version without stacked pull requests
+  const fetch = fetchMock
+    .sandbox()
+    .getOnce(`https://api.github.local/repos/${owner}/${repo}`, {
+      full_name: `${owner}/${repo}`,
+    })
+    .postOnce(
+      (url, { body }) =>
+        url === "https://api.github.local/graphql" &&
+        JSON.parse(body).query.includes("query getAssociatedPRs(") &&
+        JSON.parse(body).query.includes('__type(name: "PullRequestStack")'),
+      {
+        data: {
+          stackType: null,
+          repository: {
+            commit123: {
+              oid: "123",
+              associatedPullRequests: {
+                pageInfo: { endCursor: "NI", hasNextPage: false },
+                nodes: [
+                  { number: 1, __typename: "PullRequest", state: "closed" },
+                ],
+              },
+            },
+          },
+        },
+      },
+    )
+    .getOnce(
+      `https://api.github.local/repos/${owner}/${repo}/pulls/1/commits`,
+      [{ sha: commits[0].hash }],
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/comments`,
+      { html_url: "https://github.com/successcomment-1" },
+    )
+    .postOnce(
+      `https://api.github.local/repos/${owner}/${repo}/issues/1/labels`,
+      {},
+      { body: ["released"] },
+    )
+    .postOnce(
+      (url, { body }) => {
+        t.is(url, "https://api.github.local/graphql");
+        t.regex(JSON.parse(body).query, /query getSRIssues\(/);
+        return true;
+      },
+      {
+        data: {
+          repository: {
+            issues: { nodes: [] },
+          },
+        },
+      },
+    );
+
+  await success(
+    pluginConfig,
+    {
+      env,
+      options,
+      commits,
+      nextRelease,
+      releases,
+      logger: t.context.logger,
+    },
+    {
+      Octokit: TestOctokit.defaults((options) => ({
+        ...options,
+        request: { ...options.request, fetch },
+      })),
+    },
+  );
+
+  t.true(
+    t.context.log.calledWith(
+      "Added comment to PR #%d: %s",
+      1,
+      "https://github.com/successcomment-1",
+    ),
+  );
+  t.true(t.context.warn.notCalled);
+  t.true(fetch.done());
+});
+
 test("Do not add comment and labels if no PR is associated with release commits", async (t) => {
   const owner = "test_user";
   const repo = "test_repo";
