@@ -52,6 +52,7 @@ test("Update a release", async (t) => {
           tag_name: nextRelease.gitTag,
           name: nextRelease.name,
           prerelease: false,
+          make_latest: "true",
         },
       },
     );
@@ -114,6 +115,7 @@ test("Update a maintenance release", async (t) => {
           tag_name: nextRelease.gitTag,
           name: nextRelease.name,
           prerelease: false,
+          make_latest: "false",
         },
       },
     );
@@ -175,6 +177,7 @@ test("Update a prerelease", async (t) => {
           tag_name: nextRelease.gitTag,
           name: nextRelease.name,
           prerelease: false,
+          make_latest: "false",
         },
       },
     );
@@ -240,6 +243,7 @@ test("Update a release with a custom github url", async (t) => {
           tag_name: nextRelease.gitTag,
           name: nextRelease.name,
           prerelease: false,
+          make_latest: "true",
         },
       },
     );
@@ -299,6 +303,7 @@ test("Create the new release if current one is missing", async (t) => {
           name: nextRelease.name,
           body: nextRelease.notes,
           prerelease: false,
+          make_latest: "true",
         },
       },
     );
@@ -400,6 +405,7 @@ test("Throw error if cannot create missing current release", async (t) => {
         name: nextRelease.name,
         body: nextRelease.notes,
         prerelease: false,
+        make_latest: "true",
       },
     });
 
@@ -453,6 +459,7 @@ test("Throw error if cannot update release", async (t) => {
           tag_name: nextRelease.gitTag,
           name: nextRelease.name,
           prerelease: false,
+          make_latest: "true",
         },
       },
     );
